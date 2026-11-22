@@ -1044,10 +1044,74 @@ const Macros = {
     return { ok: true, count: moving.length, group: g.title, iso: iso };
   },
 
+  /* Busca el nombre entre registrados activos y excluidos: exacto (normalizado) o similitud alta */
+  dupCheck(nombre) {
+    const k = U.key(nombre);
+    if (!k) return null;
+    let best = null;
+    const scan = function (groups, where) {
+      groups.forEach(function (g) {
+        g.people.forEach(function (p) {
+          if (!p.nombre) return;
+          const pk = U.key(p.nombre);
+          const exact = pk === k;
+          const sc = exact ? 1 : (Math.abs(pk.length - k.length) <= 6 ? Matcher.sim(nombre, p.nombre) : 0);
+          if ((exact || sc >= Matcher.AUTO) && (!best || sc > best.score || (sc === best.score && where === 'activo' && best.where !== 'activo'))) {
+            best = { exact: exact, score: sc, where: where, name: p.nombre, group: g.title };
+          }
+        });
+      });
+    };
+    scan(State.data.groups, 'activo');
+    scan(State.data.excluidos, 'excluido');
+    return best;
+  },
+  dupText(dc) {
+    return (dc.exact ? 'Ya existe' : 'Coincidencia probable (' + Math.round(dc.score * 100) + '%) con') + ' «' + dc.name + '» en ' +
+      (dc.where === 'excluido' ? 'Excluidos' : 'registrados activos') + ' · ' + dc.group + '.';
+  },
+  /* Duplicados dentro de Excluidos (por grupo): conserva el registro más reciente */
+  exDupPlan() {
+    const out = [];
+    State.data.excluidos.forEach(function (b) {
+      const list = b.people.filter(function (p) { return p.nombre; }).slice().sort(function (x, y) { return String(y.fecha || '').localeCompare(String(x.fecha || '')); });
+      const keep = [];
+      list.forEach(function (p) {
+        const k = U.key(p.nombre);
+        let hit = null;
+        for (let i = 0; i < keep.length && !hit; i++) {
+          const kk = keep[i].k;
+          if (kk === k || (Math.abs(kk.length - k.length) <= 3 && kk.charAt(0) === k.charAt(0) && Matcher.sim(keep[i].p.nombre, p.nombre) >= 0.92)) hit = keep[i];
+        }
+        if (hit) out.push({ block: b, keep: hit.p, dup: p, exact: hit.k === k });
+        else keep.push({ k: k, p: p });
+      });
+    });
+    return out;
+  },
+  exDupApply(plan) {
+    if (!plan.length) return 0;
+    State.snapshot('eliminar duplicados de Excluidos');
+    const ids = {};
+    plan.forEach(function (x) {
+      ids[x.dup.id] = true;
+      if (!x.keep.tel && x.dup.tel) x.keep.tel = x.dup.tel;
+    });
+    State.data.excluidos.forEach(function (b) {
+      const n = b.people.length;
+      b.people = b.people.filter(function (p) { return !ids[p.id]; });
+      if (b.people.length !== n) Macros.renumber(b);
+    });
+    State.save();
+    return plan.length;
+  },
+
   addPerson(groupId, o) {
     const g = State.group(groupId);
     if (!g) return { ok: false, error: 'Grupo no válido.' };
     if (!U.clean(o.nombre)) return { ok: false, error: 'El nombre es obligatorio.' };
+    const dc = Macros.dupCheck(o.nombre);
+    if (dc && (dc.exact || o.force !== U.key(o.nombre))) return { ok: false, dup: dc, error: Macros.dupText(dc) };
     State.snapshot('agregar persona');
     const p = Model.person(o);
     Rules.syncFecha(p);
@@ -1820,7 +1884,7 @@ const UI = {
       }).join('') + '</aside><div class="g-main">';
     h += '<section class="card g-head"><div class="g-title head-row"><h2 class="title-in static">' + U.esc(sel ? sel.title : 'Todos los excluidos') + '</h2>' +
       '<div class="head-chips"><span class="chip">Registro <b>' + U.fmtInt(rows.length) + '</b></span><span class="chip">Con teléfono <b>' + U.fmtInt(withTel) + '</b></span></div></div>' +
-      '<div class="g-actions"><button type="button" class="btn" data-act="ex-clear">Limpiar filtros</button></div></section>';
+      '<div class="g-actions"><button type="button" class="btn" data-act="ex-clear">Limpiar filtros</button><button type="button" class="btn" data-act="ex-dedupe">Eliminar duplicados</button></div></section>';
     h += '<section class="card tblcard"><div class="toolbar">' +
       '<label class="field grow"><span class="sr">Buscar</span><input type="search" data-exfilter="exSearch" value="' + U.esc(u.exSearch) + '" placeholder="Buscar por nombre…"></label>' +
       '<label class="field"><span>Fecha</span><select data-exfilter="exDate"><option value="">Todas</option>' + dates.map(function (x) { return '<option value="' + x + '"' + (u.exDate === x ? ' selected' : '') + '>' + U.isoToEs(x) + ' (' + dateSet[x] + ')</option>'; }).join('') + '</select></label></div>' +
@@ -2008,7 +2072,7 @@ const UI = {
     if (!g) return;
     Modal.open({
       title: 'Agregar persona a ' + g.title,
-      body: '<form data-form="add-person"><label class="field"><span>Nombre completo</span><input name="nombre" type="text" required autofocus></label>' +
+      body: '<form data-form="add-person"><label class="field"><span>Nombre completo</span><input name="nombre" type="text" required autofocus></label><input type="hidden" name="force" value=""><div id="dup-warn" class="notice bad" role="alert" hidden></div>' +
         '<div class="grid3"><label class="field"><span>Estado</span><select name="estado">' + State.data.listas.estados.map(function (e) { return '<option value="' + U.esc(e) + '"' + (e === 'CEL' ? ' selected' : '') + '>' + U.esc(U.label(e)) + '</option>'; }).join('') + '</select></label>' +
         '<label class="field"><span>Célula</span><select name="celula"><option value="">—</option>' + State.data.listas.asistencia.map(function (e) { return '<option value="' + U.esc(e) + '"' + (e === 'NO' ? ' selected' : '') + '>' + U.esc(U.label(e)) + '</option>'; }).join('') + '</select></label>' +
         '<label class="field"><span>Servicio</span><select name="servicio"><option value="">—</option>' + State.data.listas.asistencia.map(function (e) { return '<option value="' + U.esc(e) + '"' + (e === 'NO' ? ' selected' : '') + '>' + U.esc(U.label(e)) + '</option>'; }).join('') + '</select></label></div>' +
@@ -2297,6 +2361,24 @@ const App = {
     }
     if (act === 'ex-group') { State.ui.exGroup = d.title || ''; State.ui.exDate = ''; State.ui.exPage = 1; UI.render(); return; }
     if (act === 'ex-clear') { State.ui.exGroup = ''; State.ui.exDate = ''; State.ui.exSearch = ''; State.ui.exPage = 1; UI.render(); return; }
+    if (act === 'ex-dedupe') {
+      const plan = Macros.exDupPlan();
+      if (!plan.length) { Toast.show('No se encontraron duplicados en Excluidos.'); return; }
+      const rows = plan.slice(0, 60).map(function (x) {
+        return '<li><b>' + U.esc(x.dup.nombre) + '</b> <small>(' + U.esc(U.isoToEs(x.dup.fecha) || 'sin fecha') + ')</small> ≈ ' + U.esc(x.keep.nombre) + ' <small>(' + U.esc(U.isoToEs(x.keep.fecha) || 'sin fecha') + ') · ' + U.esc(x.block.title) + (x.exact ? '' : ' · similar') + '</small></li>';
+      }).join('');
+      UI.confirm({
+        title: 'Eliminar duplicados de Excluidos', okLabel: 'Eliminar ' + plan.length, danger: true,
+        message: 'Se encontraron <b>' + plan.length + '</b> registro(s) duplicado(s) o similares dentro del mismo grupo. Se eliminará el de la izquierda y se conserva el más reciente (a la derecha).' +
+          '<ul class="dup-list">' + rows + '</ul>' + (plan.length > 60 ? '<small>…y ' + (plan.length - 60) + ' más.</small>' : '') + '<small>Podrás deshacerlo.</small>',
+        onOk: function () {
+          const n = Macros.exDupApply(Macros.exDupPlan());
+          Modal.close(true); UI.render();
+          Toast.show(n + ' duplicado(s) eliminado(s) de Excluidos.', { undo: true });
+        }
+      });
+      return;
+    }
     if (act === 'ex-page') { State.ui.exPage += parseInt(d.dir, 10) || 0; UI.render(); window.scrollTo(0, 0); return; }
     if (act === 'ex-del') {
       let found = null;
@@ -2463,7 +2545,13 @@ const App = {
     }
     if (kind === 'add-person') {
       const g = State.currentGroup();
-      const r = Macros.addPerson(g ? g.id : '', { nombre: fd.get('nombre'), estado: fd.get('estado'), celula: fd.get('celula'), servicio: fd.get('servicio'), tel: fd.get('tel') });
+      const r = Macros.addPerson(g ? g.id : '', { nombre: fd.get('nombre'), estado: fd.get('estado'), celula: fd.get('celula'), servicio: fd.get('servicio'), tel: fd.get('tel'), force: fd.get('force') });
+      if (!r.ok && r.dup) {
+        const w = document.getElementById('dup-warn'), f = e.target.elements.force;
+        if (w) { w.hidden = false; w.textContent = r.error + (r.dup.exact ? ' No se agregó para evitar duplicados.' + (r.dup.where === 'excluido' ? ' Usa Asis. célula/servicio para devolverla a su grupo.' : '') : ' Pulsa “Agregar” de nuevo si es otra persona.'); }
+        if (f) f.value = r.dup.exact ? '' : U.key(fd.get('nombre'));
+        return;
+      }
       if (!r.ok) { Toast.show(r.error, { tone: 'bad' }); return; }
       Modal.close(true); UI.render();
       Toast.show('Persona agregada.', { undo: true });

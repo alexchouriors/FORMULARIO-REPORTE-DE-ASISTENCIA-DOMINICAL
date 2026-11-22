@@ -584,3 +584,7 @@ input:focus, select:focus, textarea:focus { transform: translateY(-1px); }
   *, *::before, *::after { animation-duration: .001ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; transition-delay: 0s !important; scroll-behavior: auto !important; }
   .fx-ripple { display: none !important; }
 }
+
+.dup-list { margin: 10px 0; padding: 8px 12px 8px 28px; max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); font-size: 12.5px; }
+.dup-list li { margin: 3px 0; } .dup-list small { color: var(--muted); }
+#dup-warn { margin: 8px 0; padding: 8px 12px; border-radius: var(--radius-sm); font-size: 13px; color: var(--bad); background: var(--bad-soft); border: 1px solid var(--bad); }
