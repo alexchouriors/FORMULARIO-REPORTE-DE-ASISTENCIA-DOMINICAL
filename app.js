@@ -147,10 +147,16 @@ const Model = {
     o = o || {};
     return { id: U.uid(), title: U.clean(o.title) || 'Grupo sin nombre', people: (o.people || []).map(Model.person) };
   },
-  /* Formulario nuevo: todas las asistencias en "NO" (con su fecha automática) */
-  blankAttendance(data) {
+  /* Formulario nuevo: todas las asistencias en "NO" (con su fecha automática).
+     keepFechas = true: conserva la fecha de falta previa de quien ya la traía (cronología de faltas
+     y exclusiones); solo se asigna la fecha de hoy a quien no tenía ninguna. */
+  blankAttendance(data, keepFechas) {
     data.groups.forEach(function (g) {
-      g.people.forEach(function (p) { p.celula = 'NO'; p.servicio = 'NO'; p.fecha = ''; Rules.syncFecha(p); });
+      g.people.forEach(function (p) {
+        const prev = keepFechas ? U.toISO(p.fecha) : '';
+        p.celula = 'NO'; p.servicio = 'NO'; p.fecha = prev;
+        Rules.syncFecha(p);
+      });
     });
     return data;
   },
@@ -2400,12 +2406,12 @@ const App = {
       const all = act === 'blank-all', tg = all ? null : State.group(d.gid);
       UI.confirm({
         title: 'Poner asistencias en NO', okLabel: 'Poner en NO',
-        message: all ? 'Todas las personas de todos los grupos quedarán con Célula y Servicio en <b>NO</b>. Podrás deshacerlo.' : 'Todas las personas de <b>' + U.esc(tg ? tg.title : '') + '</b> quedarán en <b>NO</b>. Podrás deshacerlo.',
+        message: all ? 'Todas las personas de todos los grupos quedarán con Célula y Servicio en <b>NO</b>; las fechas de falta anteriores se conservan. Podrás deshacerlo.' : 'Todas las personas de <b>' + U.esc(tg ? tg.title : '') + '</b> quedarán en <b>NO</b>; las fechas de falta anteriores se conservan. Podrás deshacerlo.',
         onOk: function () {
           State.snapshot('poner asistencias en NO');
           const gs = all ? State.data.groups : (tg ? [tg] : []);
           State.savePrev(gs);
-          Model.blankAttendance({ groups: gs });
+          Model.blankAttendance({ groups: gs }, true);
           State.save(); Modal.close(true); UI.render(); Toast.show('Asistencias en NO.', { undo: true });
         }
       });
